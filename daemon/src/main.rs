@@ -163,9 +163,10 @@ fn boost_storage_and_vm(ram_gb: u64) {
     let _ = fs::write("/sys/kernel/mm/transparent_hugepage/enabled", "always");
     let _ = fs::write("/sys/kernel/mm/transparent_hugepage/defrag", "defer+madvise");
 
-    // Pre-allocate 2GB static HugePages on >=16GB RAM machines
+    // Pre-allocate 2GB static HugePages & disable swap/zram on >=16GB RAM machines
     if ram_gb >= 16 {
         let _ = fs::write("/proc/sys/vm/nr_hugepages", "1024");
+        let _ = Command::new("swapoff").arg("-a").output();
     }
 
     if let Ok(blocks) = fs::read_dir("/sys/block") {
