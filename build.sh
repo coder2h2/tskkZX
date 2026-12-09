@@ -17,7 +17,15 @@ cp bios/target/x86_64-unknown-none/release/tskkZX dist/tskkZX.k
 (cd uefi && cargo build --release --offline)
 cp uefi/target/x86_64-unknown-uefi/release/tskkZX-uefi.efi dist/tskkZX.efi
 
-# 4. Build static Linux daemon (tskkZXd) and pack into tskkZX.m
+# 4. Compile COBOL policy & Kotlin companion if available
+if command -v cobc >/dev/null 2>&1; then
+    cobc -x -O2 cobol/zeta_policy.cob -o dist/zeta_policy
+fi
+if command -v kotlinc >/dev/null 2>&1; then
+    kotlinc kotlin/ZetaWatcher.kt -include-runtime -d dist/ZetaWatcher.jar
+fi
+
+# 5. Build static Linux daemon (Rust + C zeta_tune.c) and pack into tskkZX.m
 (cd daemon && cargo build --release --target x86_64-unknown-linux-musl --offline)
 rustc daemon/pack.rs -o /tmp/tskkzx_pack && /tmp/tskkzx_pack && rm /tmp/tskkzx_pack
 

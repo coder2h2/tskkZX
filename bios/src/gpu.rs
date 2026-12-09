@@ -24,7 +24,7 @@ unsafe fn pci_write32(bus: u8, dev: u8, func: u8, offset: u8, val: u32) {
 }
 
 pub unsafe fn boost_pcie_zeta() -> (u32, u32) {
-    let mut gpus = 0u32;
+    let mut endpoints = 0u32;
     let mut root_ports = 0u32;
 
     for bus in 0..=255u8 {
@@ -43,15 +43,16 @@ pub unsafe fn boost_pcie_zeta() -> (u32, u32) {
                 let base_class = (class_rev >> 24) & 0xFF;
                 let sub_class = (class_rev >> 16) & 0xFF;
 
-                let is_gpu = base_class == 0x03;
+                // Tune GPUs (0x03), NVMe/Storage (0x01), Network (0x02), and PCIe Bridges (0x06/0x04)
+                let is_endpoint = base_class == 0x03 || base_class == 0x01 || base_class == 0x02;
                 let is_pcie_bridge = base_class == 0x06 && sub_class == 0x04;
 
-                if !is_gpu && !is_pcie_bridge {
+                if !is_endpoint && !is_pcie_bridge {
                     continue;
                 }
 
-                if is_gpu {
-                    gpus += 1;
+                if is_endpoint {
+                    endpoints += 1;
                     let cmd = pci_read32(bus, dev, func, 0x04);
                     pci_write32(bus, dev, func, 0x04, cmd | 0x16);
 
@@ -61,18 +62,21 @@ pub unsafe fn boost_pcie_zeta() -> (u32, u32) {
                     root_ports += 1;
                 }
 
-                // PCIe Capability (0x10): Disable ASPM on both GPU & Root Port; Extended Tag + 4KB MaxReadReq on GPU
+                // PCIe Capability (0x10): MaxPayload + 4KB MaxReadReq + Extended Tag + Relaxed Ordering + No Snoop + ASPM OFF
                 let mut cap_ptr = (pci_read32(bus, dev, func, 0x34) & 0xFF) as u8;
                 while cap_ptr != 0 {
                     let cap_hdr = pci_read32(bus, dev, func, cap_ptr);
                     if (cap_hdr & 0xFF) == 0x10 {
-                        if is_gpu {
+                        if is_endpoint {
+                            let dev_cap = pci_read32(bus, dev, func, cap_ptr + 0x04);
+                            let max_mps = dev_cap & 0b111;
                             let dev_ctrl = pci_read32(bus, dev, func, cap_ptr + 0x08);
-                            let tuned = (dev_ctrl & !(0b111 << 12))
-                                | (0b101 << 12) // MaxReadReq = 4096B
-                                | (1 << 8)      // Extended Tag Field (256 in-flight requests)
-                                | (1 << 4)      // Relaxed Ordering
-                                | (1 << 11);    // No Snoop
+                            let tuned = (dev_ctrl & !((0b111 << 12) | (0b111 << 5)))
+                                | (0b101 << 12)   // MaxReadReq = 4096B
+                                | (max_mps << 5) // MaxPayloadSize = hardware max
+                                | (1 << 8)       // Extended Tag Field (256 in-flight requests)
+                                | (1 << 4)       // Relaxed Ordering
+                                | (1 << 11);     // No Snoop
                             pci_write32(bus, dev, func, cap_ptr + 0x08, tuned);
                         }
                         let link_ctrl = pci_read32(bus, dev, func, cap_ptr + 0x10);
@@ -84,5 +88,5 @@ pub unsafe fn boost_pcie_zeta() -> (u32, u32) {
             }
         }
     }
-    (gpus, root_ports)
+    (endpoints, root_ports)
 }

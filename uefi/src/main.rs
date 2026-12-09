@@ -153,6 +153,12 @@ unsafe fn engage_zeta_msr() -> u8 {
     let pat = rdmsr(0x277);
     wrmsr(0x277, (pat & !0x0000_0000_0000_FF00) | 0x0000_0000_0000_0100);
     flags |= 1 << 2;
+    if is_intel {
+        let pctl = rdmsr(0x1FC);
+        wrmsr(0x1FC, (pctl & !0b11) | (1 << 19) | (1 << 20));
+        wrmsr(0x19A, 0);
+        flags |= 1 << 3;
+    }
     flags
 }
 
@@ -202,7 +208,7 @@ unsafe fn boost_pcie_zeta() -> u32 {
                 let class_rev = pci_read32(bus, dev, func, 0x08);
                 let base_class = (class_rev >> 24) & 0xFF;
                 let sub_class = (class_rev >> 16) & 0xFF;
-                let is_gpu = base_class == 0x03;
+                let is_gpu = base_class == 0x03 || base_class == 0x01 || base_class == 0x02;
                 let is_bridge = base_class == 0x06 && sub_class == 0x04;
                 if !is_gpu && !is_bridge {
                     continue;
@@ -218,8 +224,10 @@ unsafe fn boost_pcie_zeta() -> u32 {
                     let cap_hdr = pci_read32(bus, dev, func, cap_ptr);
                     if (cap_hdr & 0xFF) == 0x10 {
                         if is_gpu {
+                            let dev_cap = pci_read32(bus, dev, func, cap_ptr + 0x04);
+                            let max_mps = dev_cap & 0b111;
                             let dev_ctrl = pci_read32(bus, dev, func, cap_ptr + 0x08);
-                            let tuned = (dev_ctrl & !(0b111 << 12)) | (0b101 << 12) | (1 << 8) | (1 << 4) | (1 << 11);
+                            let tuned = (dev_ctrl & !((0b111 << 12) | (0b111 << 5))) | (0b101 << 12) | (max_mps << 5) | (1 << 8) | (1 << 4) | (1 << 11);
                             pci_write32(bus, dev, func, cap_ptr + 0x08, tuned);
                         }
                         let link_ctrl = pci_read32(bus, dev, func, cap_ptr + 0x10);

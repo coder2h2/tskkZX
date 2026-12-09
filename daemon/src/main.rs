@@ -4,6 +4,12 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+extern "C" {
+    fn zeta_hold_dma_latency() -> i32;
+    fn zeta_lock_memory();
+    fn zeta_set_rt_rr(pid: i32, prio: i32) -> i32;
+}
+
 const GAME_TRIGGERS: &[&str] = &[
     "gamescope",
     "steam",
@@ -78,9 +84,14 @@ fn boost_gpus_software() {
     let _ = Command::new("nvidia-smi").args(["-pm", "1"]).output();
 }
 
-fn boost_storage_and_vm() {
+fn boost_storage_and_vm(ram_gb: u64) {
     let _ = fs::write("/sys/kernel/mm/transparent_hugepage/enabled", "always");
     let _ = fs::write("/sys/kernel/mm/transparent_hugepage/defrag", "defer+madvise");
+
+    // Pre-allocate 2GB static HugePages on >=16GB RAM machines
+    if ram_gb >= 16 {
+        let _ = fs::write("/proc/sys/vm/nr_hugepages", "1024");
+    }
 
     if let Ok(blocks) = fs::read_dir("/sys/block") {
         for blk in blocks.flatten() {
@@ -114,6 +125,7 @@ fn pin_irqs_to_core0() {
 }
 
 fn apply_zeta_tuning() {
+    let ram_gb = total_ram_gb();
     let sysctls = [
         ("vm.swappiness", "1"),
         ("vm.dirty_ratio", "40"),
@@ -121,16 +133,21 @@ fn apply_zeta_tuning() {
         ("vm.vfs_cache_pressure", "50"),
         ("vm.compaction_proactiveness", "0"),
         ("vm.page-cluster", "0"),
+        ("vm.stat_interval", "60"),
         ("kernel.sched_autogroup_enabled", "0"),
         ("kernel.nmi_watchdog", "0"),
         ("kernel.numa_balancing", "0"),
         ("kernel.split_lock_mitigate", "0"),
+        ("kernel.timer_migration", "0"),
         ("net.core.default_qdisc", "fq"),
         ("net.ipv4.tcp_congestion_control", "bbr"),
         ("net.ipv4.tcp_low_latency", "1"),
+        ("net.core.busy_poll", "50"),
+        ("net.core.busy_read", "50"),
         ("net.core.rmem_max", "16777216"),
         ("net.core.wmem_max", "16777216"),
         ("net.core.netdev_max_backlog", "16384"),
+        ("fs.aio-max-nr", "1048576"),
     ];
     for (k, v) in sysctls {
         let _ = Command::new("sysctl")
@@ -146,21 +163,30 @@ fn apply_zeta_tuning() {
             let name = entry.file_name();
             let s = name.to_string_lossy();
             if s.starts_with("cpu") && s[3..].bytes().all(|b| b.is_ascii_digit()) {
-                let gov = entry.path().join("cpufreq/scaling_governor");
+                let cpufreq = entry.path().join("cpufreq");
+                let gov = cpufreq.join("scaling_governor");
                 if gov.exists() {
                     let _ = fs::write(gov, "performance");
                 }
-                let epp = entry.path().join("cpufreq/energy_performance_preference");
+                let epp = cpufreq.join("energy_performance_preference");
                 if epp.exists() {
                     let _ = fs::write(epp, "performance");
                 }
-                // Disable deep CPU C-states (>= state2) to eliminate wake-up latency
+                // Lock scaling_min_freq = cpuinfo_max_freq so CPU clocks never drop
+                let max_f = cpufreq.join("cpuinfo_max_freq");
+                let min_f = cpufreq.join("scaling_min_freq");
+                if max_f.exists() && min_f.exists() {
+                    if let Ok(val) = fs::read_to_string(&max_f) {
+                        let _ = fs::write(min_f, val.trim());
+                    }
+                }
+                // Disable ALL cpuidle states >= state1 (keep C0 active)
                 if let Ok(states) = fs::read_dir(entry.path().join("cpuidle")) {
                     for st in states.flatten() {
                         let st_name = st.file_name().to_string_lossy().to_string();
                         if let Some(num_str) = st_name.strip_prefix("state") {
                             if let Ok(n) = num_str.parse::<u32>() {
-                                if n >= 2 {
+                                if n >= 1 {
                                     let _ = fs::write(st.path().join("disable"), "1");
                                 }
                             }
@@ -173,14 +199,15 @@ fn apply_zeta_tuning() {
 
     pin_irqs_to_core0();
     boost_gpus_software();
-    boost_storage_and_vm();
+    boost_storage_and_vm(ram_gb);
 
-    if total_ram_gb() >= 6 {
+    if ram_gb >= 6 {
+        let tmpfs_size = if ram_gb >= 12 { "size=4G,noatime" } else { "size=2G,noatime" };
         let _ = fs::create_dir_all("/tmp/tskkZX-build");
         let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
         if !mounts.contains("/tmp/tskkZX-build") {
             let _ = Command::new("mount")
-                .args(["-t", "tmpfs", "-o", "size=2G,noatime", "tmpfs", "/tmp/tskkZX-build"])
+                .args(["-t", "tmpfs", "-o", tmpfs_size, "tmpfs", "/tmp/tskkZX-build"])
                 .output();
         }
     }
@@ -219,6 +246,10 @@ fn boost_pid(pid: u32, cpu_range: Option<&str>, is_game: bool) {
         .output();
 
     if is_game {
+        // Direct C syscall for SCHED_RR real-time priority 10
+        unsafe {
+            let _ = zeta_set_rt_rr(pid as i32, 10);
+        }
         if let Ok(devs) = fs::read_dir("/sys/bus/usb/devices") {
             for dev in devs.flatten() {
                 let ctrl = dev.path().join("power/control");
@@ -231,7 +262,13 @@ fn boost_pid(pid: u32, cpu_range: Option<&str>, is_game: bool) {
 }
 
 fn main() {
-    println!("[tskkZX.m] starting ZETA EXTREME performance daemon");
+    println!("[tskkZX.m] starting ZETA EXTREME performance daemon (Rust + C + COBOL + Kotlin)");
+    unsafe {
+        zeta_lock_memory();
+        if zeta_hold_dma_latency() == 1 {
+            println!("[tskkZX.m] /dev/cpu_dma_latency = 0us locked (C0 poll)");
+        }
+    }
     apply_zeta_tuning();
     let cpu_range = detect_cpu_range();
     let mut boosted: Vec<u32> = Vec::new();
@@ -273,6 +310,6 @@ fn main() {
             println!("[tskkZX.m] State -> {detected}");
         }
 
-        thread::sleep(Duration::from_millis(350));
+        thread::sleep(Duration::from_millis(200));
     }
 }

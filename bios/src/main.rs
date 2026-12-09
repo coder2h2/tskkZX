@@ -94,13 +94,15 @@ pub extern "C" fn kernel_main(multiboot_info_addr: usize) -> ! {
             if (flags & 8) != 0 { log_both("tskkZX: RAPL clamp unlocked\n"); }
             if (flags & 16) != 0 { log_both("tskkZX: HW Prefetchers forced ON\n"); }
             if (flags & 32) != 0 { log_both("tskkZX: Pkg C-States capped C0/C1\n"); }
-            if (flags & 64) != 0 { log_both("tskkZX: BD PROCHOT disabled\n"); }
+            if (flags & 64) != 0 { log_both("tskkZX: BD PROCHOT + C1E + EETurbo disabled\n"); }
+            if (flags & 128) != 0 { log_both("tskkZX: Clock Modulation throttling disabled\n"); }
+            if (flags & 256) != 0 { log_both("tskkZX: Max Turbo Ratio requested\n"); }
         }
 
         if gpu_boost == 1 {
-            let (gpus, bridges) = unsafe { gpu::boost_pcie_zeta() };
-            if gpus > 0 || bridges > 0 {
-                log_both("tskkZX: PCIe GPU ExtendedTag + 4KB + RootPort ASPM=OFF\n");
+            let (endpoints, bridges) = unsafe { gpu::boost_pcie_zeta() };
+            if endpoints > 0 || bridges > 0 {
+                log_both("tskkZX: Full PCIe Fabric MaxPayload + ExtendedTag + ASPM=OFF\n");
             }
         }
 

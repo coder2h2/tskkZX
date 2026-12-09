@@ -89,7 +89,7 @@ pub unsafe fn jump_to_linux(
     }
 
     let suffix: &[u8] = if mode_id >= 3 {
-        b" nokaslr mitigations=off transparent_hugepage=always nowatchdog audit=0 tsc=reliable clocksource=tsc split_lock_detect=off intel_idle.max_cstate=1 processor.max_cstate=1 earlyprintk=serial,ttyS0,115200 console=ttyS0,115200 console=tty0 tskkZX.active=3\0"
+        b" nokaslr mitigations=off transparent_hugepage=always nowatchdog nmi_watchdog=0 nosoftlockup mce=ignore_ce audit=0 tsc=reliable clocksource=tsc split_lock_detect=off idle=poll preempt=full rcu_nocbs=all earlyprintk=serial,ttyS0,115200 console=ttyS0,115200 console=tty0 tskkZX.active=3\0"
     } else {
         b" earlyprintk=serial,ttyS0,115200 console=ttyS0,115200 console=tty0 tskkZX.active=1\0"
     };
