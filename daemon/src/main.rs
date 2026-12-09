@@ -80,10 +80,21 @@ fn boost_gpus_software() {
             }
             let max_freq = path.join("gt_max_freq_mhz");
             let min_freq = path.join("gt_min_freq_mhz");
-            if max_freq.exists() && min_freq.exists() {
+            let boost_freq = path.join("gt_boost_freq_mhz");
+            if max_freq.exists() {
                 if let Ok(val) = fs::read_to_string(&max_freq) {
-                    let _ = fs::write(min_freq, val.trim());
+                    let v = val.trim();
+                    if min_freq.exists() {
+                        let _ = fs::write(min_freq, v);
+                    }
+                    if boost_freq.exists() {
+                        let _ = fs::write(boost_freq, v);
+                    }
                 }
+            }
+            let mclk_od = path.join("device/pp_mclk_od");
+            if mclk_od.exists() {
+                let _ = fs::write(mclk_od, "5");
             }
         }
     }
@@ -133,7 +144,8 @@ fn pin_irqs_to_core0() {
 fn apply_zeta_tuning() {
     let ram_gb = total_ram_gb();
     let sysctls = [
-        ("vm.swappiness", "1"),
+        ("vm.swappiness", "0"),
+        ("vm.overcommit_memory", "1"),
         ("vm.dirty_ratio", "40"),
         ("vm.dirty_background_ratio", "10"),
         ("vm.vfs_cache_pressure", "50"),
@@ -148,11 +160,13 @@ fn apply_zeta_tuning() {
         ("kernel.numa_balancing", "0"),
         ("kernel.split_lock_mitigate", "0"),
         ("kernel.timer_migration", "0"),
+        ("kernel.perf_event_paranoid", "-1"),
         ("net.core.default_qdisc", "fq"),
         ("net.ipv4.tcp_congestion_control", "bbr"),
         ("net.ipv4.tcp_low_latency", "1"),
         ("net.core.busy_poll", "50"),
         ("net.core.busy_read", "50"),
+        ("net.core.somaxconn", "65535"),
         ("net.core.rmem_max", "16777216"),
         ("net.core.wmem_max", "16777216"),
         ("net.core.netdev_max_backlog", "16384"),
@@ -164,8 +178,19 @@ fn apply_zeta_tuning() {
             .output();
     }
 
-    // Disable global USB autosuspend for gaming mice/keyboards/controllers
+    // Disable global USB autosuspend & audio codec power-save
     let _ = fs::write("/sys/module/usbcore/parameters/autosuspend", "-1");
+    let _ = fs::write("/sys/module/snd_hda_intel/parameters/power_save", "0");
+
+    // Force SATA / AHCI Link Power Management to max_performance
+    if let Ok(hosts) = fs::read_dir("/sys/class/scsi_host") {
+        for h in hosts.flatten() {
+            let lpm = h.path().join("link_power_management_policy");
+            if lpm.exists() {
+                let _ = fs::write(lpm, "max_performance");
+            }
+        }
+    }
 
     let _ = fs::write("/sys/devices/system/cpu/cpufreq/boost", "1");
     let _ = fs::write("/sys/devices/system/cpu/intel_pstate/no_turbo", "0");
