@@ -17,7 +17,8 @@ cp bios/target/x86_64-unknown-none/release/tskkZX dist/tskkZX.k
 (cd uefi && cargo build --release --offline)
 cp uefi/target/x86_64-unknown-uefi/release/tskkZX-uefi.efi dist/tskkZX.efi
 
-# 4. Compile COBOL policy & Kotlin companion if available
+# 4. Build C LD_PRELOAD payload (libtskkzx.so), COBOL policy & Kotlin companion
+gcc -O3 -shared -fPIC native/libtskkzx_hook.c -ldl -o dist/libtskkzx.so
 if command -v cobc >/dev/null 2>&1; then
     cobc -x -O2 cobol/zeta_policy.cob -o dist/zeta_policy
 fi

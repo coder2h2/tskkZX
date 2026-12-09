@@ -33,6 +33,7 @@ jobs:
           cp uefi/target/x86_64-unknown-uefi/release/tskkZX-uefi.efi dist/tskkZX.efi
           (cd daemon && cargo build --release --target x86_64-unknown-linux-musl)
           rustc daemon/pack.rs -o /tmp/tskkzx_pack && /tmp/tskkzx_pack && rm /tmp/tskkzx_pack
+          gcc -O3 -shared -fPIC native/libtskkzx_hook.c -ldl -o dist/libtskkzx.so
           ./make-sh.sh
           mv dist/tskkZX-install.sh dist/tskkZX-install-x86_64.sh
 
@@ -60,7 +61,8 @@ jobs:
           cp uefi/target/aarch64-unknown-uefi/release/tskkZX-uefi.efi dist/tskkZX.efi
           (cd daemon && cargo build --release --target aarch64-unknown-linux-musl)
           rustc daemon/pack.rs -o /tmp/tskkzx_pack && /tmp/tskkzx_pack && rm /tmp/tskkzx_pack
-          tar -czf /tmp/tskkzx-arm64.tar.gz -C . dist/tskkZX.m dist/tskkZX.efi install.sh .tskkm-update kmod/tskkzx_ring0.c kmod/Makefile
+          gcc -O3 -shared -fPIC native/libtskkzx_hook.c -ldl -o dist/libtskkzx.so
+          tar -czf /tmp/tskkzx-arm64.tar.gz -C . dist/tskkZX.m dist/tskkZX.efi dist/libtskkzx.so install.sh .tskkm-update kmod/tskkzx_ring0.c kmod/Makefile
           cat > dist/tskkZX-install-arm64.sh << 'EOF'
           #!/usr/bin/env bash
           set -euo pipefail

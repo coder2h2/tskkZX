@@ -169,6 +169,13 @@ EOF
         fi
     fi
 
+    if [[ -f "$DIST_DIR/libtskkzx.so" ]]; then
+        mkdir -p "$ROOT_PREFIX/usr/local/lib"
+        cp "$DIST_DIR/libtskkzx.so" "$ROOT_PREFIX/usr/local/lib/libtskkzx.so"
+        chmod 755 "$ROOT_PREFIX/usr/local/lib/libtskkzx.so"
+        echo "[Payload] Installed $ROOT_PREFIX/usr/local/lib/libtskkzx.so"
+    fi
+
     if [[ -f "$SCRIPT_DIR/.tskkm-update" ]]; then
         mkdir -p "$ROOT_PREFIX/etc/tskkZX"
         cp "$SCRIPT_DIR/.tskkm-update" "$ROOT_PREFIX/etc/tskkZX/.tskkm-update"

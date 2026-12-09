@@ -44,6 +44,31 @@ fn is_kernel_thread(proc_path: &Path) -> bool {
 }
 
 fn detect_cpu_range() -> Option<String> {
+    // 1. Prefer Intel Hybrid P-cores if present (/sys/devices/cpu_core/cpus)
+    if let Ok(pcores) = fs::read_to_string("/sys/devices/cpu_core/cpus") {
+        let trimmed = pcores.trim();
+        if !trimmed.is_empty() && trimmed != "0" {
+            // Keep Core 0 for IRQs if range starts with 0-
+            if let Some(rest) = trimmed.strip_prefix("0-") {
+                return Some(format!("1-{rest}"));
+            }
+            return Some(trimmed.to_string());
+        }
+    }
+
+    // 2. Prefer single L3 cache / AMD CCD0 domain (avoid cross-CCD Infinity Fabric latency)
+    if let Ok(l3) = fs::read_to_string("/sys/devices/system/cpu/cpu0/cache/index3/shared_cpu_list") {
+        let trimmed = l3.trim();
+        if let Some(rest) = trimmed.strip_prefix("0-") {
+            if let Ok(end) = rest.parse::<usize>() {
+                if end >= 3 {
+                    return Some(format!("1-{end}"));
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: all cores except Core 0
     let cpus = fs::read_dir("/sys/devices/system/cpu")
         .ok()?
         .filter_map(|e| e.ok())
