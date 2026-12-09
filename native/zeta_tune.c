@@ -5,8 +5,22 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+#ifndef PR_SET_SPECULATION_CTRL
+#define PR_SET_SPECULATION_CTRL 53
+#endif
+#ifndef PR_SPEC_STORE_BYPASS
+#define PR_SPEC_STORE_BYPASS 0
+#endif
+#ifndef PR_SPEC_INDIRECT_BRANCH
+#define PR_SPEC_INDIRECT_BRANCH 1
+#endif
+#ifndef PR_SPEC_ENABLE
+#define PR_SPEC_ENABLE 2
+#endif
 
 static int dma_latency_fd = -1;
 
@@ -52,7 +66,7 @@ int zeta_set_rt_rr(int pid, int prio) {
 /* Direct C syscall for Real-Time I/O priority (IOPRIO_CLASS_RT = 1, level 0) */
 int zeta_set_rt_io(int pid) {
     int ioprio = (1 << 13) | 0;
-    return (int)syscall(SYS_ioprio_set, 1 /* IOPRIO_WHO_PROCESS */, pid, ioprio);
+    return (int)syscall(SYS_ioprio_set, 1, pid, ioprio);
 }
 
 /* Warm up kernel 2MB Transparent HugePage allocator at startup */
@@ -66,4 +80,24 @@ void zeta_warm_hugepages(void) {
         c[sz - 1] = 1;
         munmap(p, sz);
     }
+}
+
+/* Pre-fault an executable or Vulkan/compiler .so into RAM page cache before first stall */
+int zeta_prewarm_file(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size <= (256L * 1024L * 1024L)) {
+        posix_fadvise(fd, 0, st.st_size, POSIX_FADV_WILLNEED);
+    }
+    close(fd);
+    return 0;
+}
+
+/* Disable per-process Spectre v2/v4 speculation barriers on UEFI boots */
+void zeta_disable_spec_mitigations(void) {
+    prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_STORE_BYPASS, PR_SPEC_ENABLE, 0, 0);
+    prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_INDIRECT_BRANCH, PR_SPEC_ENABLE, 0, 0);
 }

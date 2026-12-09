@@ -1,3 +1,4 @@
+use std::ffi::CString;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -11,6 +12,8 @@ extern "C" {
     fn zeta_set_rt_rr(pid: i32, prio: i32) -> i32;
     fn zeta_set_rt_io(pid: i32) -> i32;
     fn zeta_warm_hugepages();
+    fn zeta_prewarm_file(path: *const std::ffi::c_char) -> i32;
+    fn zeta_disable_spec_mitigations();
 }
 
 const GAME_TRIGGERS: &[&str] = &[
@@ -135,6 +138,8 @@ fn apply_zeta_tuning() {
         ("vm.dirty_background_ratio", "10"),
         ("vm.vfs_cache_pressure", "50"),
         ("vm.compaction_proactiveness", "0"),
+        ("vm.extfrag_threshold", "0"),
+        ("vm.watermark_scale_factor", "10"),
         ("vm.page-cluster", "0"),
         ("vm.stat_interval", "60"),
         ("kernel.sched_autogroup_enabled", "0"),
@@ -238,8 +243,45 @@ WINE_FSR=1
     );
 }
 
+fn prewarm_process_libs(pid: u32) {
+    if let Ok(exe) = fs::read_link(format!("/proc/{pid}/exe")) {
+        if let Ok(c_path) = CString::new(exe.to_string_lossy().as_bytes()) {
+            unsafe {
+                let _ = zeta_prewarm_file(c_path.as_ptr());
+            }
+        }
+    }
+    if let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) {
+        let mut count = 0usize;
+        for line in maps.lines() {
+            if count >= 16 {
+                break;
+            }
+            if let Some(path) = line.split_whitespace().last() {
+                if path.starts_with('/')
+                    && (path.contains("vulkan")
+                        || path.contains("radeonsi")
+                        || path.contains("nvidia")
+                        || path.contains("dxvk")
+                        || path.contains("llvm")
+                        || path.contains("rustc"))
+                {
+                    if let Ok(c_path) = CString::new(path) {
+                        unsafe {
+                            let _ = zeta_prewarm_file(c_path.as_ptr());
+                        }
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn boost_pid(pid: u32, cpu_range: Option<&str>, is_game: bool) {
     let pid_str = pid.to_string();
+    let _ = fs::write(format!("/proc/{pid}/oom_score_adj"), "-1000");
+    prewarm_process_libs(pid);
     if let Some(range) = cpu_range {
         let _ = Command::new("taskset")
             .args(["-apc", range, &pid_str])
@@ -273,6 +315,7 @@ fn main() {
     unsafe {
         zeta_lock_memory();
         zeta_zero_timerslack();
+        zeta_disable_spec_mitigations();
         zeta_warm_hugepages();
         if zeta_hold_dma_latency() == 1 {
             println!("[tskkZX.m] /dev/cpu_dma_latency = 0us locked (C0 poll)");

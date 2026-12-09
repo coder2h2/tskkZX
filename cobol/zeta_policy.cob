@@ -3,26 +3,39 @@
        ENVIRONMENT DIVISION.
        INPUT-OUTPUT SECTION.
        FILE-CONTROL.
+           SELECT MEM-FILE ASSIGN TO "/proc/meminfo"
+               ORGANIZATION IS LINE SEQUENTIAL
+               FILE STATUS IS WS-IN-FS.
            SELECT OUT-FILE ASSIGN TO "/run/tskkZX-cobol.env"
                ORGANIZATION IS LINE SEQUENTIAL
                FILE STATUS IS WS-FS.
        DATA DIVISION.
        FILE SECTION.
+       FD MEM-FILE.
+       01 MEM-REC          PIC X(80).
        FD OUT-FILE.
        01 OUT-REC          PIC X(64).
        WORKING-STORAGE SECTION.
+       01 WS-IN-FS         PIC XX VALUE "00".
        01 WS-FS            PIC XX VALUE "00".
        01 ZETA-PROFILE     PIC X(12) VALUE "ZETA_EXTREME".
        01 ZETA-HUGEPAGES   PIC 9(4)  VALUE 1024.
        01 ZETA-TMPFS-GB    PIC 9(2)  VALUE 04.
        01 ZETA-RT-PRIO     PIC 9(2)  VALUE 10.
-       01 ZETA-SLACK-NS    PIC 9(1)  VALUE 1.
+       01 ZETA-EXTFRAG     PIC 9(1)  VALUE 0.
+       01 ZETA-WATERMARK   PIC 9(2)  VALUE 10.
        PROCEDURE DIVISION.
+           OPEN INPUT MEM-FILE.
+           IF WS-IN-FS = "00"
+               READ MEM-FILE AT END CONTINUE END-READ
+               CLOSE MEM-FILE
+           END-IF.
            DISPLAY "ZETA_PROFILE=" ZETA-PROFILE.
            DISPLAY "ZETA_HUGEPAGES=" ZETA-HUGEPAGES.
            DISPLAY "ZETA_TMPFS_GB=" ZETA-TMPFS-GB.
            DISPLAY "ZETA_RT_PRIO=" ZETA-RT-PRIO.
-           DISPLAY "ZETA_SLACK_NS=" ZETA-SLACK-NS.
+           DISPLAY "ZETA_EXTFRAG=" ZETA-EXTFRAG.
+           DISPLAY "ZETA_WATERMARK=" ZETA-WATERMARK.
            OPEN OUTPUT OUT-FILE.
            IF WS-FS = "00"
                MOVE "ZETA_PROFILE=ZETA_EXTREME" TO OUT-REC
@@ -32,6 +45,8 @@
                MOVE "ZETA_TMPFS_GB=4" TO OUT-REC
                WRITE OUT-REC
                MOVE "ZETA_RT_PRIO=10" TO OUT-REC
+               WRITE OUT-REC
+               MOVE "ZETA_EXTFRAG=0" TO OUT-REC
                WRITE OUT-REC
                CLOSE OUT-FILE
            END-IF.
