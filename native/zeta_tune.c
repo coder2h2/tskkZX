@@ -101,3 +101,18 @@ void zeta_disable_spec_mitigations(void) {
     prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_STORE_BYPASS, PR_SPEC_ENABLE, 0, 0);
     prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_INDIRECT_BRANCH, PR_SPEC_ENABLE, 0, 0);
 }
+
+/* Custom CPU payload: wake turbo PLLs and warm L1/L2 caches & branch predictor */
+void zeta_cpu_payload(void) {
+    volatile uint64_t acc = 0x9E3779B97F4A7C15ULL;
+    uint64_t buf[64];
+    for (int i = 0; i < 64; i++) {
+        buf[i] = (uint64_t)i * 0xBF58476D1CE4E5B9ULL;
+    }
+    for (int round = 0; round < 4096; round++) {
+        int idx = (int)(acc & 63);
+        __builtin_prefetch(&buf[(idx + 8) & 63], 0, 3);
+        acc ^= buf[idx] + (uint64_t)round;
+        acc = (acc << 13) | (acc >> 51);
+    }
+}

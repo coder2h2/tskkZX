@@ -14,7 +14,15 @@ extern "C" {
     fn zeta_warm_hugepages();
     fn zeta_prewarm_file(path: *const std::ffi::c_char) -> i32;
     fn zeta_disable_spec_mitigations();
+    fn zeta_cpu_payload();
 }
+
+const COMPOSITOR_TRIGGERS: &[&str] = &[
+    "kwin_wayland",
+    "xwayland",
+    "gnome-shell",
+    "pipewire",
+];
 
 const GAME_TRIGGERS: &[&str] = &[
     "gamescope",
@@ -96,9 +104,34 @@ fn boost_gpus_software() {
             if mclk_od.exists() {
                 let _ = fs::write(mclk_od, "5");
             }
+            // AMD GPU board power-limit unlock (power1_cap -> power1_cap_max)
+            if let Ok(hwmons) = fs::read_dir(path.join("device/hwmon")) {
+                for hw in hwmons.flatten() {
+                    let cap_max = hw.path().join("power1_cap_max");
+                    let cap = hw.path().join("power1_cap");
+                    if cap_max.exists() && cap.exists() {
+                        if let Ok(val) = fs::read_to_string(&cap_max) {
+                            let _ = fs::write(cap, val.trim());
+                        }
+                    }
+                }
+            }
         }
     }
     let _ = Command::new("nvidia-smi").args(["-pm", "1"]).output();
+    if let Ok(out) = Command::new("nvidia-smi")
+        .args(["--query-gpu=power.max_limit", "--format=csv,noheader,nounits"])
+        .output()
+    {
+        if out.status.success() {
+            if let Some(max_w) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                let trimmed = max_w.trim();
+                if !trimmed.is_empty() {
+                    let _ = Command::new("nvidia-smi").args(["-pl", trimmed]).output();
+                }
+            }
+        }
+    }
 }
 
 fn boost_storage_and_vm(ram_gb: u64) {
@@ -342,6 +375,7 @@ fn main() {
         zeta_zero_timerslack();
         zeta_disable_spec_mitigations();
         zeta_warm_hugepages();
+        zeta_cpu_payload();
         if zeta_hold_dma_latency() == 1 {
             println!("[tskkZX.m] /dev/cpu_dma_latency = 0us locked (C0 poll)");
         }
@@ -367,6 +401,7 @@ fn main() {
                         let c = comm.trim().to_ascii_lowercase();
                         let is_game = GAME_TRIGGERS.iter().any(|t| c.contains(t));
                         let is_code = CODE_TRIGGERS.iter().any(|t| c == *t);
+                        let is_comp = COMPOSITOR_TRIGGERS.iter().any(|t| c.contains(t));
                         if is_game {
                             detected = "ZETA_GAMING_ACTIVE";
                         } else if is_code && detected == "ZETA_READY" {
@@ -374,6 +409,14 @@ fn main() {
                         }
                         if (is_game || is_code) && !boosted.contains(&pid) {
                             boost_pid(pid, cpu_range.as_deref(), is_game);
+                            boosted.push(pid);
+                        } else if is_comp && !boosted.contains(&pid) {
+                            let pid_str = pid.to_string();
+                            let _ = fs::write(format!("/proc/{pid}/oom_score_adj"), "-500");
+                            let _ = Command::new("renice").args(["-n", "-15", "-p", &pid_str]).output();
+                            unsafe {
+                                let _ = zeta_set_rt_rr(pid as i32, 5);
+                            }
                             boosted.push(pid);
                         }
                     }
