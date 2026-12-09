@@ -60,7 +60,7 @@ jobs:
           cp uefi/target/aarch64-unknown-uefi/release/tskkZX-uefi.efi dist/tskkZX.efi
           (cd daemon && cargo build --release --target aarch64-unknown-linux-musl)
           rustc daemon/pack.rs -o /tmp/tskkzx_pack && /tmp/tskkzx_pack && rm /tmp/tskkzx_pack
-          tar -czf /tmp/tskkzx-arm64.tar.gz -C . dist/tskkZX.m dist/tskkZX.efi install.sh .tskkm-update
+          tar -czf /tmp/tskkzx-arm64.tar.gz -C . dist/tskkZX.m dist/tskkZX.efi install.sh .tskkm-update kmod/tskkzx_ring0.c kmod/Makefile
           cat > dist/tskkZX-install-arm64.sh << 'EOF'
           #!/usr/bin/env bash
           set -euo pipefail

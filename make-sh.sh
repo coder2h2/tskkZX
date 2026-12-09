@@ -8,7 +8,7 @@ fi
 
 OUT="dist/tskkZX-install.sh"
 TMP_TAR="/tmp/tskkzx-bundle.tar.gz"
-tar -czf "$TMP_TAR" -C . dist/tskkZX.k dist/tskkZX.m dist/tskkZX.efi install.sh .tskkm-update
+tar -czf "$TMP_TAR" -C . dist/tskkZX.k dist/tskkZX.m dist/tskkZX.efi install.sh .tskkm-update kmod/tskkzx_ring0.c kmod/Makefile
 
 cat > "$OUT" << 'EOF'
 #!/usr/bin/env bash
