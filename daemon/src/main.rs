@@ -7,7 +7,10 @@ use std::time::Duration;
 extern "C" {
     fn zeta_hold_dma_latency() -> i32;
     fn zeta_lock_memory();
+    fn zeta_zero_timerslack();
     fn zeta_set_rt_rr(pid: i32, prio: i32) -> i32;
+    fn zeta_set_rt_io(pid: i32) -> i32;
+    fn zeta_warm_hugepages();
 }
 
 const GAME_TRIGGERS: &[&str] = &[
@@ -135,6 +138,7 @@ fn apply_zeta_tuning() {
         ("vm.page-cluster", "0"),
         ("vm.stat_interval", "60"),
         ("kernel.sched_autogroup_enabled", "0"),
+        ("kernel.sched_rt_runtime_us", "-1"),
         ("kernel.nmi_watchdog", "0"),
         ("kernel.numa_balancing", "0"),
         ("kernel.split_lock_mitigate", "0"),
@@ -154,6 +158,9 @@ fn apply_zeta_tuning() {
             .args(["-w", &format!("{k}={v}")])
             .output();
     }
+
+    // Disable global USB autosuspend for gaming mice/keyboards/controllers
+    let _ = fs::write("/sys/module/usbcore/parameters/autosuspend", "-1");
 
     let _ = fs::write("/sys/devices/system/cpu/cpufreq/boost", "1");
     let _ = fs::write("/sys/devices/system/cpu/intel_pstate/no_turbo", "0");
@@ -241,9 +248,9 @@ fn boost_pid(pid: u32, cpu_range: Option<&str>, is_game: bool) {
     let _ = Command::new("renice")
         .args(["-n", "-20", "-p", &pid_str])
         .output();
-    let _ = Command::new("ionice")
-        .args(["-c", "1", "-n", "0", "-p", &pid_str])
-        .output();
+    unsafe {
+        let _ = zeta_set_rt_io(pid as i32);
+    }
 
     if is_game {
         // Direct C syscall for SCHED_RR real-time priority 10
@@ -265,6 +272,8 @@ fn main() {
     println!("[tskkZX.m] starting ZETA EXTREME performance daemon (Rust + C + COBOL + Kotlin)");
     unsafe {
         zeta_lock_memory();
+        zeta_zero_timerslack();
+        zeta_warm_hugepages();
         if zeta_hold_dma_latency() == 1 {
             println!("[tskkZX.m] /dev/cpu_dma_latency = 0us locked (C0 poll)");
         }

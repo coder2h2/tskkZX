@@ -3,7 +3,9 @@
 #include <sched.h>
 #include <stdint.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 static int dma_latency_fd = -1;
@@ -35,9 +37,33 @@ void zeta_lock_memory(void) {
     mlockall(MCL_CURRENT | MCL_FUTURE);
 }
 
-/* Direct C syscall to set SCHED_RR real-time priority without spawning chrt */
+/* Set kernel timer slack to 1ns instead of default 50,000ns */
+void zeta_zero_timerslack(void) {
+    prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+}
+
+/* Direct C syscall for SCHED_RR real-time priority */
 int zeta_set_rt_rr(int pid, int prio) {
     struct sched_param sp;
     sp.sched_priority = prio;
     return sched_setscheduler(pid, SCHED_RR, &sp);
+}
+
+/* Direct C syscall for Real-Time I/O priority (IOPRIO_CLASS_RT = 1, level 0) */
+int zeta_set_rt_io(int pid) {
+    int ioprio = (1 << 13) | 0;
+    return (int)syscall(SYS_ioprio_set, 1 /* IOPRIO_WHO_PROCESS */, pid, ioprio);
+}
+
+/* Warm up kernel 2MB Transparent HugePage allocator at startup */
+void zeta_warm_hugepages(void) {
+    size_t sz = 2UL * 1024UL * 1024UL;
+    void *p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p != MAP_FAILED) {
+        madvise(p, sz, MADV_HUGEPAGE);
+        volatile char *c = (volatile char *)p;
+        c[0] = 1;
+        c[sz - 1] = 1;
+        munmap(p, sz);
+    }
 }
