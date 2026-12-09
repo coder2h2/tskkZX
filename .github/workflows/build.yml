@@ -1,0 +1,105 @@
+name: Build & Release tskkZX (AMD64 + ARM64)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256 safe)
+        run: git clone --depth 1 --branch "${{ github.ref_name }}" "https://github.com/${{ github.repository }}.git" .
+
+      - name: Install Rust toolchains & musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup toolchain install nightly --component rust-src
+          rustup target add --toolchain nightly x86_64-unknown-none
+          rustup target add x86_64-unknown-uefi x86_64-unknown-linux-musl
+
+      - name: Build tskkZX (AMD64)
+        run: |
+          mkdir -p dist
+          (cd bios && cargo +nightly build --release)
+          cp bios/target/x86_64-unknown-none/release/tskkZX dist/tskkZX.k
+          (cd uefi && cargo build --release)
+          cp uefi/target/x86_64-unknown-uefi/release/tskkZX-uefi.efi dist/tskkZX.efi
+          (cd daemon && cargo build --release --target x86_64-unknown-linux-musl)
+          rustc daemon/pack.rs -o /tmp/tskkzx_pack && /tmp/tskkzx_pack && rm /tmp/tskkzx_pack
+          ./make-sh.sh
+          mv dist/tskkZX-install.sh dist/tskkZX-install-x86_64.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tskkZX-x86_64
+          path: dist/tskkZX-install-x86_64.sh
+
+  build-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository (SHA-256 safe)
+        run: git clone --depth 1 --branch "${{ github.ref_name }}" "https://github.com/${{ github.repository }}.git" .
+
+      - name: Install Rust ARM64 targets & musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add aarch64-unknown-uefi aarch64-unknown-linux-musl
+
+      - name: Build tskkZX (ARM64)
+        run: |
+          mkdir -p dist
+          (cd uefi && cargo build --release --target aarch64-unknown-uefi)
+          cp uefi/target/aarch64-unknown-uefi/release/tskkZX-uefi.efi dist/tskkZX.efi
+          (cd daemon && cargo build --release --target aarch64-unknown-linux-musl)
+          rustc daemon/pack.rs -o /tmp/tskkzx_pack && /tmp/tskkzx_pack && rm /tmp/tskkzx_pack
+          tar -czf /tmp/tskkzx-arm64.tar.gz -C . dist/tskkZX.m dist/tskkZX.efi install.sh .tskkm-update
+          cat > dist/tskkZX-install-arm64.sh << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $EUID -ne 0 ]]; then echo "Please run as root: sudo bash $0"; exit 1; fi
+          TMP_DIR="$(mktemp -d /tmp/tskkzx-pkg.XXXXXX)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          ARCHIVE_LINE="$(awk '/^__ARCHIVE_BELOW__$/ {print NR + 1; exit 0}' "$0")"
+          tail -n +"$ARCHIVE_LINE" "$0" | base64 -d | tar -xz -C "$TMP_DIR"
+          bash "$TMP_DIR/install.sh"
+          exit 0
+          __ARCHIVE_BELOW__
+          EOF
+          base64 /tmp/tskkzx-arm64.tar.gz >> dist/tskkZX-install-arm64.sh
+          rm -f /tmp/tskkzx-arm64.tar.gz
+          chmod +x dist/tskkZX-install-arm64.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tskkZX-arm64
+          path: dist/tskkZX-install-arm64.sh
+
+  release:
+    needs: [build-x86_64, build-arm64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish tskkZX installers to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mapfile -t ASSETS < <(find release-assets -type f -name '*.sh')
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" -R "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" -R "${{ github.repository }}" --title "tskkZX $TAG" --generate-notes
+          fi

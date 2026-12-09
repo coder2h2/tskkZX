@@ -1,0 +1,17 @@
+[package]
+name = "tskkzx-bios"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "tskkZX"
+path = "src/main.rs"
+
+[dependencies]
+x86_64 = "0.15"
+multiboot2 = { version = "0.22.2", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"

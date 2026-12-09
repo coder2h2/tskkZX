@@ -1,0 +1,278 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+
+const GAME_TRIGGERS: &[&str] = &[
+    "gamescope",
+    "steam",
+    "wine64-preloader",
+    "vkcube",
+    "retroarch",
+    "godot",
+];
+
+const CODE_TRIGGERS: &[&str] = &[
+    "rustc", "cargo", "kotlinc", "clangd", "gcc", "g++", "ld", "lld", "ld.lld", "mold", "rubyc",
+];
+
+fn is_kernel_thread(proc_path: &Path) -> bool {
+    fs::read(proc_path.join("cmdline"))
+        .map(|b| b.is_empty())
+        .unwrap_or(true)
+}
+
+fn detect_cpu_range() -> Option<String> {
+    let cpus = fs::read_dir("/sys/devices/system/cpu")
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let name = e.file_name();
+            let s = name.to_string_lossy();
+            s.starts_with("cpu") && s[3..].bytes().all(|b| b.is_ascii_digit()) && !s[3..].is_empty()
+        })
+        .count();
+
+    if cpus >= 2 {
+        Some(format!("1-{}", cpus - 1))
+    } else {
+        None
+    }
+}
+
+fn total_ram_gb() -> u64 {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("MemTotal:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|n| n.parse::<u64>().ok())
+        })
+        .map(|kb| kb / (1024 * 1024))
+        .unwrap_or(0)
+}
+
+fn boost_gpus_software() {
+    if let Ok(cards) = fs::read_dir("/sys/class/drm") {
+        for card in cards.flatten() {
+            let path = card.path();
+            let dpm = path.join("device/power_dpm_force_performance_level");
+            if dpm.exists() {
+                let _ = fs::write(dpm, "high");
+            }
+            let pp_mode = path.join("device/pp_power_profile_mode");
+            if pp_mode.exists() {
+                let _ = fs::write(pp_mode, "1");
+            }
+            let max_freq = path.join("gt_max_freq_mhz");
+            let min_freq = path.join("gt_min_freq_mhz");
+            if max_freq.exists() && min_freq.exists() {
+                if let Ok(val) = fs::read_to_string(&max_freq) {
+                    let _ = fs::write(min_freq, val.trim());
+                }
+            }
+        }
+    }
+    let _ = Command::new("nvidia-smi").args(["-pm", "1"]).output();
+}
+
+fn boost_storage_and_vm() {
+    let _ = fs::write("/sys/kernel/mm/transparent_hugepage/enabled", "always");
+    let _ = fs::write("/sys/kernel/mm/transparent_hugepage/defrag", "defer+madvise");
+
+    if let Ok(blocks) = fs::read_dir("/sys/block") {
+        for blk in blocks.flatten() {
+            let name = blk.file_name().to_string_lossy().to_string();
+            let q = blk.path().join("queue");
+            if name.starts_with("nvme") {
+                let _ = fs::write(q.join("scheduler"), "none");
+                let _ = fs::write(q.join("nomerges"), "2");
+                let _ = fs::write(q.join("iostats"), "0");
+            } else if name.starts_with("sd") {
+                let _ = fs::write(q.join("scheduler"), "mq-deadline");
+            }
+            let _ = fs::write(q.join("rq_affinity"), "2");
+            let _ = fs::write(q.join("read_ahead_kb"), "512");
+        }
+    }
+}
+
+fn pin_irqs_to_core0() {
+    if let Ok(irqs) = fs::read_dir("/proc/irq") {
+        for entry in irqs.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                let aff = entry.path().join("smp_affinity_list");
+                if aff.exists() {
+                    let _ = fs::write(aff, "0");
+                }
+            }
+        }
+    }
+}
+
+fn apply_zeta_tuning() {
+    let sysctls = [
+        ("vm.swappiness", "1"),
+        ("vm.dirty_ratio", "40"),
+        ("vm.dirty_background_ratio", "10"),
+        ("vm.vfs_cache_pressure", "50"),
+        ("vm.compaction_proactiveness", "0"),
+        ("vm.page-cluster", "0"),
+        ("kernel.sched_autogroup_enabled", "0"),
+        ("kernel.nmi_watchdog", "0"),
+        ("kernel.numa_balancing", "0"),
+        ("kernel.split_lock_mitigate", "0"),
+        ("net.core.default_qdisc", "fq"),
+        ("net.ipv4.tcp_congestion_control", "bbr"),
+        ("net.ipv4.tcp_low_latency", "1"),
+        ("net.core.rmem_max", "16777216"),
+        ("net.core.wmem_max", "16777216"),
+        ("net.core.netdev_max_backlog", "16384"),
+    ];
+    for (k, v) in sysctls {
+        let _ = Command::new("sysctl")
+            .args(["-w", &format!("{k}={v}")])
+            .output();
+    }
+
+    let _ = fs::write("/sys/devices/system/cpu/cpufreq/boost", "1");
+    let _ = fs::write("/sys/devices/system/cpu/intel_pstate/no_turbo", "0");
+
+    if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("cpu") && s[3..].bytes().all(|b| b.is_ascii_digit()) {
+                let gov = entry.path().join("cpufreq/scaling_governor");
+                if gov.exists() {
+                    let _ = fs::write(gov, "performance");
+                }
+                let epp = entry.path().join("cpufreq/energy_performance_preference");
+                if epp.exists() {
+                    let _ = fs::write(epp, "performance");
+                }
+                // Disable deep CPU C-states (>= state2) to eliminate wake-up latency
+                if let Ok(states) = fs::read_dir(entry.path().join("cpuidle")) {
+                    for st in states.flatten() {
+                        let st_name = st.file_name().to_string_lossy().to_string();
+                        if let Some(num_str) = st_name.strip_prefix("state") {
+                            if let Ok(n) = num_str.parse::<u32>() {
+                                if n >= 2 {
+                                    let _ = fs::write(st.path().join("disable"), "1");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pin_irqs_to_core0();
+    boost_gpus_software();
+    boost_storage_and_vm();
+
+    if total_ram_gb() >= 6 {
+        let _ = fs::create_dir_all("/tmp/tskkZX-build");
+        let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+        if !mounts.contains("/tmp/tskkZX-build") {
+            let _ = Command::new("mount")
+                .args(["-t", "tmpfs", "-o", "size=2G,noatime", "tmpfs", "/tmp/tskkZX-build"])
+                .output();
+        }
+    }
+
+    let env_vars = "\
+CARGO_TARGET_DIR=/tmp/tskkZX-build
+RADV_PERFTEST=gpl
+AMD_VULKAN_ICD=RADV
+__GL_SHADER_DISK_CACHE=1
+__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
+__GL_THREADED_OPTIMIZATIONS=1
+MESA_SHADER_CACHE_MAX_SIZE=4G
+DXVK_ASYNC=1
+WINE_FSR=1
+";
+    let _ = fs::create_dir_all("/etc/environment.d");
+    let _ = fs::write("/etc/environment.d/90-tskkZX.conf", env_vars);
+    let _ = fs::write(
+        "/etc/profile.d/tskkZX-env.sh",
+        "export CARGO_TARGET_DIR=/tmp/tskkZX-build\nexport RADV_PERFTEST=gpl\nexport AMD_VULKAN_ICD=RADV\nexport __GL_SHADER_DISK_CACHE=1\nexport __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1\nexport __GL_THREADED_OPTIMIZATIONS=1\nexport MESA_SHADER_CACHE_MAX_SIZE=4G\nexport DXVK_ASYNC=1\nexport WINE_FSR=1\n",
+    );
+}
+
+fn boost_pid(pid: u32, cpu_range: Option<&str>, is_game: bool) {
+    let pid_str = pid.to_string();
+    if let Some(range) = cpu_range {
+        let _ = Command::new("taskset")
+            .args(["-apc", range, &pid_str])
+            .output();
+    }
+    let _ = Command::new("renice")
+        .args(["-n", "-20", "-p", &pid_str])
+        .output();
+    let _ = Command::new("ionice")
+        .args(["-c", "1", "-n", "0", "-p", &pid_str])
+        .output();
+
+    if is_game {
+        if let Ok(devs) = fs::read_dir("/sys/bus/usb/devices") {
+            for dev in devs.flatten() {
+                let ctrl = dev.path().join("power/control");
+                if ctrl.exists() {
+                    let _ = fs::write(ctrl, "on");
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    println!("[tskkZX.m] starting ZETA EXTREME performance daemon");
+    apply_zeta_tuning();
+    let cpu_range = detect_cpu_range();
+    let mut boosted: Vec<u32> = Vec::new();
+    let mut current_mode = "INIT";
+
+    loop {
+        boosted.retain(|pid| Path::new(&format!("/proc/{pid}")).exists());
+
+        let mut detected = "ZETA_READY";
+        if let Ok(entries) = fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let fname = entry.file_name();
+                let pid_str = fname.to_string_lossy();
+                if let Ok(pid) = pid_str.parse::<u32>() {
+                    if is_kernel_thread(&entry.path()) {
+                        continue;
+                    }
+                    if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
+                        let c = comm.trim().to_ascii_lowercase();
+                        let is_game = GAME_TRIGGERS.iter().any(|t| c.contains(t));
+                        let is_code = CODE_TRIGGERS.iter().any(|t| c == *t);
+                        if is_game {
+                            detected = "ZETA_GAMING_ACTIVE";
+                        } else if is_code && detected == "ZETA_READY" {
+                            detected = "ZETA_CODING_ACTIVE";
+                        }
+                        if (is_game || is_code) && !boosted.contains(&pid) {
+                            boost_pid(pid, cpu_range.as_deref(), is_game);
+                            boosted.push(pid);
+                        }
+                    }
+                }
+            }
+        }
+
+        if detected != current_mode {
+            current_mode = detected;
+            let _ = fs::write("/run/tskkZX-status", format!("{detected}\n"));
+            println!("[tskkZX.m] State -> {detected}");
+        }
+
+        thread::sleep(Duration::from_millis(350));
+    }
+}
