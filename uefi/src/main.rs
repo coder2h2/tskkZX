@@ -204,9 +204,6 @@ unsafe fn engage_zeta_msr() -> u8 {
     0
 }
 
-#[cfg(not(target_arch = "x86_64"))]
-extern "efiapi" fn ap_zeta_msr(_arg: *mut c_void) {}
-
 #[cfg(target_arch = "x86_64")]
 unsafe fn pci_read32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
     let addr: u32 = 0x8000_0000
