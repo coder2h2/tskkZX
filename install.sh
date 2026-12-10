@@ -187,13 +187,19 @@ EOF
         TMP_KMOD="$(mktemp -d /tmp/tskkzx-kmod.XXXXXX)"
         cp "$SCRIPT_DIR/kmod/"* "$TMP_KMOD/"
         if make -C "$TMP_KMOD" KDIR="/lib/modules/$KVER/build" >/dev/null 2>&1; then
-            mkdir -p "/lib/modules/$KVER/extra"
-            cp "$TMP_KMOD/tskkzx_ring0.ko" "/lib/modules/$KVER/extra/tskkzx_ring0.ko"
+            mkdir -p "/lib/modules/$KVER/extra" /etc/modules-load.d
+            : > /etc/modules-load.d/tskkzx.conf
+            for mod in tskkzx_ring0 tskkzx_qos tskkzx_gpu_bar; do
+                if [[ -f "$TMP_KMOD/${mod}.ko" ]]; then
+                    cp "$TMP_KMOD/${mod}.ko" "/lib/modules/$KVER/extra/${mod}.ko"
+                    echo "$mod" >> /etc/modules-load.d/tskkzx.conf
+                fi
+            done
             depmod -a "$KVER" >/dev/null 2>&1 || true
-            mkdir -p /etc/modules-load.d
-            echo "tskkzx_ring0" > /etc/modules-load.d/tskkzx.conf
-            modprobe tskkzx_ring0 >/dev/null 2>&1 || true
-            echo "[Ring-0] Built & loaded tskkzx_ring0.ko across all CPU cores"
+            for mod in tskkzx_ring0 tskkzx_qos tskkzx_gpu_bar; do
+                modprobe "$mod" >/dev/null 2>&1 || true
+            done
+            echo "[Ring-0] Built & loaded tskkzx_ring0, tskkzx_qos, tskkzx_gpu_bar"
         fi
         rm -rf "$TMP_KMOD"
     fi

@@ -23,6 +23,7 @@ struct Guid(u32, u16, u16, [u8; 8]);
 const LOADED_IMAGE_GUID: Guid = Guid(0x5B1B31A1, 0x9562, 0x11D2, [0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 const SIMPLE_FS_GUID: Guid = Guid(0x964E5B22, 0x6459, 0x11D2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 const DEVICE_PATH_GUID: Guid = Guid(0x09576E91, 0x6D3F, 0x11D2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
+const MP_SERVICES_GUID: Guid = Guid(0x3FDDA605, 0xA76E, 0x4F46, [0xAD, 0x29, 0x12, 0xF4, 0x53, 0x1B, 0x3D, 0x08]);
 
 #[repr(C)]
 struct TableHeader {
@@ -62,6 +63,25 @@ struct BootServices {
     _pad2: [*const c_void; 5],
     load_image: extern "efiapi" fn(u8, Handle, *const u8, *const c_void, usize, *mut Handle) -> Status,
     start_image: extern "efiapi" fn(Handle, *mut usize, *mut *mut u16) -> Status,
+    _pad3: [*const c_void; 5],
+    set_watchdog_timer: extern "efiapi" fn(usize, u64, usize, *const u16) -> Status,
+    _pad4: [*const c_void; 7],
+    locate_protocol: extern "efiapi" fn(*const Guid, *const c_void, *mut *mut c_void) -> Status,
+}
+
+#[repr(C)]
+struct MpServices {
+    _get_num_procs: *const c_void,
+    _get_proc_info: *const c_void,
+    startup_all_aps: extern "efiapi" fn(
+        *mut MpServices,
+        extern "efiapi" fn(*mut c_void),
+        u8,
+        Handle,
+        usize,
+        *mut c_void,
+        *mut *mut usize,
+    ) -> Status,
 }
 
 #[repr(C)]
@@ -154,18 +174,38 @@ unsafe fn engage_zeta_msr() -> u8 {
     wrmsr(0x277, (pat & !0x0000_0000_0000_FF00) | 0x0000_0000_0000_0100);
     flags |= 1 << 2;
     if is_intel {
+        let pref = rdmsr(0x1A4);
+        wrmsr(0x1A4, pref & !0xF);
+        let cst = rdmsr(0xE2);
+        if (cst & (1 << 15)) == 0 {
+            wrmsr(0xE2, cst & !0xF);
+        }
         let pctl = rdmsr(0x1FC);
         wrmsr(0x1FC, (pctl & !0b11) | (1 << 19) | (1 << 20));
         wrmsr(0x19A, 0);
+        let turbo = rdmsr(0x1AD);
+        let max_ratio = turbo & 0xFF;
+        if max_ratio > 0 {
+            wrmsr(0x199, max_ratio << 8);
+        }
         flags |= 1 << 3;
     }
     flags
+}
+
+extern "efiapi" fn ap_zeta_msr(_arg: *mut c_void) {
+    unsafe {
+        let _ = engage_zeta_msr();
+    }
 }
 
 #[cfg(not(target_arch = "x86_64"))]
 unsafe fn engage_zeta_msr() -> u8 {
     0
 }
+
+#[cfg(not(target_arch = "x86_64"))]
+extern "efiapi" fn ap_zeta_msr(_arg: *mut c_void) {}
 
 #[cfg(target_arch = "x86_64")]
 unsafe fn pci_read32(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
@@ -387,6 +427,9 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
         let con_out = (*system_table).con_out;
         let bs = (*system_table).boot_services;
 
+        // Clear UEFI 5-minute boot watchdog
+        ((*bs).set_watchdog_timer)(0, 0, 0, ptr::null());
+
         print_ascii(con_out, "tskkZX (ZETA EXTREME UEFI): booted\n");
 
         let (profile, msr, _ramdisk, _hugepages, gpu_boost) = rubyc_rt::eval_rubyc_policy();
@@ -400,6 +443,13 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
             }
             if (flags & 2) != 0 {
                 print_ascii(con_out, "tskkZX.efi: SPEC_CTRL=0 overdrive\n");
+            }
+            let mut mp_ptr: *mut c_void = ptr::null_mut();
+            if ((*bs).locate_protocol)(&MP_SERVICES_GUID, ptr::null(), &mut mp_ptr) == EFI_SUCCESS && !mp_ptr.is_null() {
+                let mp = &mut *(mp_ptr as *mut MpServices);
+                if (mp.startup_all_aps)(mp, ap_zeta_msr, 0, ptr::null_mut(), 0, ptr::null_mut(), ptr::null_mut()) == EFI_SUCCESS {
+                    print_ascii(con_out, "tskkZX.efi: MP_SERVICES all-core MSR overdrive applied\n");
+                }
             }
         }
         if gpu_boost == 1 && boost_pcie_zeta() > 0 {
