@@ -182,6 +182,20 @@ EOF
         echo "[Payload] Installed $ROOT_PREFIX/usr/local/lib/libtskkzx.so and tskkzx-run"
     fi
 
+    if [[ -f "$DIST_DIR/tskkzx_bpf.o" ]]; then
+        mkdir -p "$ROOT_PREFIX/usr/local/lib"
+        cp "$DIST_DIR/tskkzx_bpf.o" "$ROOT_PREFIX/usr/local/lib/tskkzx_bpf.o"
+        echo "[eBPF] Installed $ROOT_PREFIX/usr/local/lib/tskkzx_bpf.o"
+        if [[ "$ROOT_DIR" == "/" ]] && command -v bpftool >/dev/null 2>&1 && [[ -d /sys/fs/bpf ]]; then
+            rm -rf /sys/fs/bpf/tskkzx
+            mkdir -p /sys/fs/bpf/tskkzx
+            if bpftool prog loadall /usr/local/lib/tskkzx_bpf.o /sys/fs/bpf/tskkzx >/dev/null 2>&1; then
+                bpftool cgroup attach /sys/fs/cgroup sock_ops pinned /sys/fs/bpf/tskkzx/tskkzx_sockops >/dev/null 2>&1 || true
+                echo "[eBPF] Loaded & attached tskkzx_bpf.o (sockops TCP_NODELAY/QUICKACK + sched trace)"
+            fi
+        fi
+    fi
+
     if [[ -f "$SCRIPT_DIR/.tskkm-update" ]]; then
         mkdir -p "$ROOT_PREFIX/etc/tskkZX"
         cp "$SCRIPT_DIR/.tskkm-update" "$ROOT_PREFIX/etc/tskkZX/.tskkm-update"

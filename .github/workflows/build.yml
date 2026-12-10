@@ -19,7 +19,7 @@ jobs:
       - name: Install Rust toolchains & musl-tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools
+          sudo apt-get install -y musl-tools clang
           rustup toolchain install nightly --component rust-src
           rustup target add --toolchain nightly x86_64-unknown-none
           rustup target add x86_64-unknown-uefi x86_64-unknown-linux-musl
@@ -34,6 +34,7 @@ jobs:
           (cd daemon && cargo build --release --target x86_64-unknown-linux-musl)
           rustc daemon/pack.rs -o /tmp/tskkzx_pack && /tmp/tskkzx_pack && rm /tmp/tskkzx_pack
           gcc -O3 -shared -fPIC native/libtskkzx_hook.c -ldl -o dist/libtskkzx.so
+          clang -O2 -g -target bpf -I/usr/include/x86_64-linux-gnu -c ebpf/tskkzx_bpf.c -o dist/tskkzx_bpf.o
           ./make-sh.sh
           mv dist/tskkZX-install.sh dist/tskkZX-install-x86_64.sh
 
@@ -51,7 +52,7 @@ jobs:
       - name: Install Rust ARM64 targets & musl-tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools
+          sudo apt-get install -y musl-tools clang
           rustup target add aarch64-unknown-uefi aarch64-unknown-linux-musl
 
       - name: Build tskkZX (ARM64)
@@ -62,7 +63,8 @@ jobs:
           (cd daemon && cargo build --release --target aarch64-unknown-linux-musl)
           rustc daemon/pack.rs -o /tmp/tskkzx_pack && /tmp/tskkzx_pack && rm /tmp/tskkzx_pack
           gcc -O3 -shared -fPIC native/libtskkzx_hook.c -ldl -o dist/libtskkzx.so
-          tar -czf /tmp/tskkzx-arm64.tar.gz -C . dist/tskkZX.m dist/tskkZX.efi dist/libtskkzx.so install.sh .tskkm-update kmod/tskkzx_ring0.c kmod/tskkzx_qos.c kmod/tskkzx_gpu_bar.c kmod/Makefile
+          clang -O2 -g -target bpf -I/usr/include/aarch64-linux-gnu -c ebpf/tskkzx_bpf.c -o dist/tskkzx_bpf.o
+          tar -czf /tmp/tskkzx-arm64.tar.gz -C . dist/tskkZX.m dist/tskkZX.efi dist/libtskkzx.so dist/tskkzx_bpf.o install.sh .tskkm-update kmod/tskkzx_ring0.c kmod/tskkzx_qos.c kmod/tskkzx_gpu_bar.c kmod/Makefile
           cat > dist/tskkZX-install-arm64.sh << 'EOF'
           #!/usr/bin/env bash
           set -euo pipefail
