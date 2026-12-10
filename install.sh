@@ -170,10 +170,16 @@ EOF
     fi
 
     if [[ -f "$DIST_DIR/libtskkzx.so" ]]; then
-        mkdir -p "$ROOT_PREFIX/usr/local/lib"
+        mkdir -p "$ROOT_PREFIX/usr/local/lib" "$ROOT_PREFIX/usr/local/bin"
         cp "$DIST_DIR/libtskkzx.so" "$ROOT_PREFIX/usr/local/lib/libtskkzx.so"
         chmod 755 "$ROOT_PREFIX/usr/local/lib/libtskkzx.so"
-        echo "[Payload] Installed $ROOT_PREFIX/usr/local/lib/libtskkzx.so"
+        cat > "$ROOT_PREFIX/usr/local/bin/tskkzx-run" << 'EOF'
+#!/usr/bin/env bash
+export LD_PRELOAD="/usr/local/lib/libtskkzx.so${LD_PRELOAD:+:$LD_PRELOAD}"
+exec "$@"
+EOF
+        chmod 755 "$ROOT_PREFIX/usr/local/bin/tskkzx-run"
+        echo "[Payload] Installed $ROOT_PREFIX/usr/local/lib/libtskkzx.so and tskkzx-run"
     fi
 
     if [[ -f "$SCRIPT_DIR/.tskkm-update" ]]; then

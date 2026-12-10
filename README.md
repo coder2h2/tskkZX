@@ -35,3 +35,9 @@ sudo bash tskkZX-install-arm64.sh
 systemctl status tskkZX.service
 cat /run/tskkZX-status
 ```
+
+### Steam / Game Launch Option
+Use `tskkzx-run` to activate the `LD_PRELOAD` `TCP_NODELAY` + `MADV_HUGEPAGE` + `1 ns` timerslack hook on any game:
+```bash
+tskkzx-run %command%
+```
